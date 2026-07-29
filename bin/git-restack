@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+	cat <<'EOF'
+usage: git restack <remote/branch> [-n N]
+
+Rebase current branch onto the latest remote branch using rebase --onto.
+Uses fork-point to find commits to replay after upstream force-pushes.
+
+If fork-point cannot be determined, re-run with -n N to replay the last N commits.
+
+During conflicts: git rebase --continue | --abort
+EOF
+}
+
+target=""
+count=""
+
+while [[ $# -gt 0 ]]; do
+	case "$1" in
+	-h | --help)
+		usage
+		exit 0
+		;;
+	-n)
+		[[ $# -ge 2 ]] || {
+			echo "error: -n requires a commit count" >&2
+			exit 1
+		}
+		count="$2"
+		shift 2
+		;;
+	-*)
+		echo "error: unknown option: $1" >&2
+		usage >&2
+		exit 1
+		;;
+	*)
+		if [[ -n "$target" ]]; then
+			echo "error: unexpected argument: $1" >&2
+			usage >&2
+			exit 1
+		fi
+		target="$1"
+		shift
+		;;
+	esac
+done
+
+[[ -n "$target" ]] || {
+	usage >&2
+	exit 1
+}
+
+[[ "$target" == */* ]] || {
+	echo "error: target must be remote/branch (e.g. origin/main)" >&2
+	exit 1
+}
+
+if [[ -n "$count" ]]; then
+	[[ "$count" =~ ^[0-9]+$ && "$count" -gt 0 ]] || {
+		echo "error: -n requires a positive integer" >&2
+		exit 1
+	}
+fi
+
+remote="${target%%/*}"
+branch="${target#*/}"
+
+git fetch "$remote" "+refs/heads/$branch:refs/remotes/$remote/$branch"
+
+if [[ -n "$count" ]]; then
+	upstream="HEAD~${count}"
+elif upstream=$(git merge-base --fork-point "$target" HEAD 2>/dev/null); then
+	:
+else
+	echo "error: cannot determine fork point for $target" >&2
+	echo "hint: re-run with -n N to replay the last N commits (e.g. git restack $target -n 2)" >&2
+	exit 1
+fi
+
+exec git rebase --onto "$target" "$upstream"
